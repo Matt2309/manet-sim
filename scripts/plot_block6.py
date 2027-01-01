@@ -3,7 +3,8 @@
 
 Reads ``<out-dir>/results.pkl`` (from ``run_block6_experiment.py``); the config is the one stored in it (so a run made with ``--set`` is plotted consistently).
 Without sensitivity (``--no-sensitivity``) the sensitivity and burst figures are skipped. Labels in Italian, readable in black and white (different line styles and
-markers besides color), no long titles in the figure. The ``burst_example`` figure redoes from the cache a run with a long burst.
+markers besides color), no long titles in the figure. Figures are FIG_WIDTH inches wide, i.e. about the text width of the thesis, so that they are
+printed at roughly 1:1 and the 9-10 pt fonts stay 9-10 pt on paper. The ``burst_example`` figure redoes from the cache a run with a long burst.
 """
 
 import math
@@ -26,17 +27,37 @@ COLORS = {"media": "#2a78d6", "migliore": "#eb6834", "coppia": "#52514e"}
 STYLES = {"media": "-", "migliore": "--", "coppia": ":"}
 MARKERS = {"media": "o", "migliore": "s", "coppia": "^"}
 DPI = 200
+FIG_WIDTH = 6.5  # inches: about the text width of the thesis (450 pt), so the figures are not scaled down when printed
+CASE_LABEL = {  # sensitivity points, in Italian (unknown names are shown as they are)
+    "base": "base",
+    "sens_94": "sensibilità $-94$ dBm",
+    "sens_96": "sensibilità $-96$ dBm",
+    "sens_98": "sensibilità $-98$ dBm",
+    "bursty_2_1": "raffiche 2%, 1 s",
+    "bursty_2_3": "raffiche 2%, 3 s",
+    "bursty_5_3": "raffiche 5%, 3 s",
+    "pessimista": "pessimista",
+    "corpo_fermo": "corpo da fermi",
+    "lost_1": "perso da 1 scheda",
+}
+RULE_LABEL = {"any": "regola base", "not_deaf": "scheda sorda", "not_deaf_episode": "scheda sorda (episodio)"}
 
 
 def figure_tradeoff(res, out):
     config = res["config"]
     target = config["metrics"]["target_false_alarms_per_hour"]
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharey=True)
+    max_active = config["metrics"]["max_alarm_time_fraction"]
+    fig, axes = plt.subplots(1, 2, figsize=(FIG_WIDTH, 3.2), sharey=True)
     for ax, scenario in zip(axes, SEPARATED):
         style_axes(ax)
         ax.set_xscale("log")
         for name in res["active_configs"]:
-            rows = sorted((r for r in res["sweeps"]["verification"][name] if r["scenario"] == scenario), key=lambda r: r["threshold"])
+            # thresholds with the alarm on for more than max_alarm_time_fraction are excluded (as in the choice of the threshold): above the level of the
+            # group the alarm stays always on, counts as a single false alarm and would draw a fake P_d = 1 at almost zero false alarms
+            rows = sorted(
+                (r for r in res["sweeps"]["verification"][name] if r["scenario"] == scenario and r["active_fraction"] <= max_active),
+                key=lambda r: r["threshold"],
+            )
             fa = np.array([max(r["fa_per_hour"], ZERO_FA_PLOT) for r in rows])
             ax.plot(fa, [r["p_detect"] for r in rows], STYLES[name], color=COLORS[name], linewidth=1.6, label=name)
             frozen = res["verification"][name]["summary"]
@@ -49,7 +70,7 @@ def figure_tradeoff(res, out):
         ax.set_ylim(-0.02, 1.03)
         ax.set_title(SCEN_LABEL[scenario], fontsize=10, color=INK)
     axes[0].set_ylabel("$P_d$ entro 30 m")
-    axes[0].legend(frameon=False, fontsize=9, loc="lower right", title="curve; marcatore = soglia congelata", title_fontsize=8)
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", title="marcatore: soglia bloccata", title_fontsize=8)
     save_figure(fig, out / "final_tradeoff.png", DPI)
 
 
@@ -61,7 +82,7 @@ def _cdf(values, xs):
 def figure_distance(res, out):
     xs = np.linspace(0, 60, 241)
     final = res["final_name"]
-    fig, ax = plt.subplots(figsize=(7, 4.4))
+    fig, ax = plt.subplots(figsize=(FIG_WIDTH, 3.6))
     style_axes(ax)
     for name in dict.fromkeys(n for n in (final, "coppia") if n in res["active_configs"]):
         for scenario, ls in zip(SEPARATED, ("-", "--")):
@@ -78,7 +99,7 @@ def figure_distance(res, out):
 
 def figure_delay(res, out):
     final = res["final_name"]
-    fig, axes = plt.subplots(1, 2, figsize=(9, 3.8), sharex=True, sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(FIG_WIDTH, 2.9), sharex=True, sharey=True)
     for ax, scenario in zip(axes, SEPARATED):
         style_axes(ax)
         d = res["verification"][final]["at"]["sep"][scenario]["delay"]
@@ -107,8 +128,10 @@ def _errbar(ax, x, y, lo, hi, marker, filled, color="#0b0b0b", offset=0.0, **kw)
 
 def figure_tuning_vs_test(res, out):
     names = res["active_configs"]
-    fig, axes = plt.subplots(1, 3, figsize=(11, 3.9))
-    panels = [("slowdown", "$P_d$ entro 30 m, rallenta"), ("stop", "$P_d$ entro 30 m, si ferma"), (None, "falsi allarmi all'ora")]
+    fig, axes = plt.subplots(1, 3, figsize=(FIG_WIDTH, 2.9))
+    panels = [("slowdown", "rallenta"), ("stop", "si ferma"), (None, "nessun distacco")]
+    p_low = min(res[tag][name]["summary"]["sep"][sc]["p_interval"][0] for tag in ("tuning", "verification") for name in names for sc in SEPARATED)
+    p_low = min(0.4, math.floor(p_low * 10) / 10)  # 0.4 as before, lower if some interval would be cut
     for ax, (scenario, label) in zip(axes, panels):
         style_axes(ax)
         for i, name in enumerate(names):
@@ -121,26 +144,36 @@ def figure_tuning_vs_test(res, out):
                     n = s["none"]
                     _errbar(ax, i, n["fa_per_hour"], *n["bootstrap"], MARKERS[name], filled, offset=off)
         ax.set_xticks(range(len(names)))
-        ax.set_xticklabels(names)
-        ax.set_xlim(-0.6, len(names) - 0.4)
-        ax.set_ylabel(label)
+        ax.set_xticklabels(names, fontsize=8)
+        ax.set_xlim(-0.5, len(names) - 0.5)
+        ax.set_title(label, fontsize=10, color=INK)
         if scenario:
-            ax.set_ylim(0.4, 1.03)
+            ax.set_ylim(p_low, 1.03)
         else:
             ax.axhline(res["config"]["metrics"]["target_false_alarms_per_hour"], color=INK, linestyle="-.", linewidth=1.0)
             ax.set_ylim(bottom=0)
+    axes[0].set_ylabel("$P_d$ entro 30 m")
+    axes[2].set_ylabel("falsi allarmi all'ora")
+    axes[1].sharey(axes[0])
+    axes[1].tick_params(labelleft=False)
     axes[0].plot([], [], "o", mfc="white", color=INK, label="taratura")
     axes[0].plot([], [], "o", color=INK, label="verifica")
-    axes[0].legend(frameon=False, fontsize=9, loc="lower left")
+    axes[0].legend(frameon=False, fontsize=8, loc="lower left")
     save_figure(fig, out / "tuning_vs_test.png", DPI)
 
 
 def figure_sensitivity(res, out):
     sens = res["sensitivity"]
     cases = [(name, rule) for name, _, rules in sensitivity_cases(res["config"]) for rule in rules]
-    labels = [name if rule == "any" else f"{name} ({rule.replace('_', ' ')})" for name, rule in cases]
-    fig, axes = plt.subplots(1, 3, figsize=(12, 4.8), sharey=True)
-    panels = [("stop", "$P_d$ entro 30 m, si ferma"), ("slowdown", "$P_d$ entro 30 m, rallenta"), (None, "falsi allarmi all'ora")]
+    labels = [CASE_LABEL.get(name, name) if rule == "any" else f"+ {RULE_LABEL[rule]}" for name, rule in cases]
+    fig, axes = plt.subplots(1, 3, figsize=(FIG_WIDTH, 0.24 * len(cases) + 1.0), sharey=True, gridspec_kw={"width_ratios": [1, 1, 1.15]})
+    panels = [("slowdown", "$P_d$ entro 30 m,\nrallenta"), ("stop", "$P_d$ entro 30 m,\nsi ferma"), (None, "falsi allarmi\nall'ora")]
+    p_low = 1.0  # lower end of the P_d axis: the lowest interval, so that nothing is cut
+    for key in cases:
+        for block in (sens[key]["frozen"], sens[key]["retuned"]):
+            if block is not None:
+                p_low = min(p_low, *(block["summary"]["sep"][sc]["p_interval"][0] for sc in SEPARATED))
+    p_low = max(0.0, math.floor(p_low * 10) / 10 - 0.05)
     ys = np.arange(len(cases))[::-1]
     for ax, (scenario, label) in zip(axes, panels):
         style_axes(ax)
@@ -160,16 +193,22 @@ def figure_sensitivity(res, out):
                             markersize=6, capsize=2.5, linewidth=1.1)  # fmt: skip
         ax.set_xlabel(label)
         if scenario:
-            ax.set_xlim(0.3, 1.03)
+            ax.set_xlim(p_low, 1.02 + 0.03 * (1.0 - p_low))
         else:
             ax.axvline(res["config"]["metrics"]["target_false_alarms_per_hour"], color=INK, linestyle="-.", linewidth=1.0)
             ax.set_xlim(left=0)
     axes[0].set_yticks(ys)
-    axes[0].set_yticklabels(labels, fontsize=9)
-    axes[0].plot([], [], "o", color=INK, label="soglia congelata")
-    axes[0].plot([], [], "o", mfc="white", color=INK, label="soglia ritarata")
-    axes[0].legend(frameon=False, fontsize=9, loc="lower left")
-    save_figure(fig, out / "sensitivity.png", DPI)
+    axes[0].set_yticklabels(labels, fontsize=8.5)
+    for tick, (_, rule) in zip(axes[0].get_yticklabels(), cases):
+        if rule != "any":
+            tick.set_color(INK_2)
+            tick.set_fontstyle("italic")
+    axes[0].set_ylim(ys[-1] - 0.7, ys[0] + 0.7)
+    axes[2].plot([], [], "o", color=INK, label="soglia bloccata")
+    axes[2].plot([], [], "o", mfc="white", color=INK, label="soglia ritarata")
+    fig.legend(*axes[2].get_legend_handles_labels(), frameon=False, fontsize=8, loc="lower center", ncol=2, bbox_to_anchor=(0.6, 0.0))
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    save_figure(fig, out / "sensitivity.png", DPI, tight_layout=False)
 
 
 def figure_burst_example(res, config, cache_dir, out):
@@ -196,7 +235,7 @@ def figure_burst_example(res, config, cache_dir, out):
     lo, hi = start - 25.0, start + length + 45.0
     sel = (t >= lo) & (t <= hi)
     others = [k for k in range(n) if k != node]
-    fig, axes = plt.subplots(3, 1, figsize=(9, 7.2), sharex=True, gridspec_kw={"height_ratios": [1.2, 1.2, 1.4]})
+    fig, axes = plt.subplots(3, 1, figsize=(FIG_WIDTH, 5.6), sharex=True, gridspec_kw={"height_ratios": [1.2, 1.2, 1.4]})
     state = run["background_state"][:, node]
     for ax in axes:
         style_axes(ax)
@@ -212,10 +251,10 @@ def figure_burst_example(res, config, cache_dir, out):
     for ls, k in zip(styles, others):
         axes[1].plot(t[sel], silence[sel, node, k], ls, color=INK, linewidth=1.2, label=f"vicino {k}")
     axes[1].axhline(config["detector"]["lost_silence"], color=INK_2, linestyle="-", linewidth=0.8)
-    axes[1].text(lo + 1, config["detector"]["lost_silence"] + 0.4, "soglia del perso", fontsize=8, color=INK_2)
-    axes[1].set_ylabel("età dei link (s)")
-    axes[1].legend(frameon=False, fontsize=8, ncol=4, loc="upper left")
-    labels = {"any": "any", "not_deaf": "not deaf", "not_deaf_episode": "not deaf (episodio)"}
+    axes[1].text(lo + 1, config["detector"]["lost_silence"] + 0.6, "soglia del nodo perso", fontsize=8, color=INK_2)
+    axes[1].set_ylabel("tempo dall'ultimo\nbeacon (s)")
+    axes[1].legend(frameon=False, fontsize=8, ncol=2, loc="upper right")
+    labels = RULE_LABEL
     for row, rule in enumerate(alarms):
         for j, k in enumerate(others):
             y = row * (len(others) + 1) + j
@@ -223,7 +262,7 @@ def figure_burst_example(res, config, cache_dir, out):
             axes[2].fill_between(t[sel], y, y + 0.8 * a, step="post", color=INK, alpha=0.8, linewidth=0)
         axes[2].text(hi, row * (len(others) + 1) + 1.6, labels[rule], ha="right", fontsize=9, color=INK_2)
     axes[2].set_yticks([])
-    axes[2].set_ylabel("allarme 'perso'\n(una riga per vicino)")
+    axes[2].set_ylabel("allarme di nodo perso\n(una riga per vicino)")
     axes[2].set_xlabel(f"tempo (s); ricevitore {node}, banda grigia = raffica di {length:.0f} s")
     axes[2].set_xlim(lo, hi)
     save_figure(fig, out / "burst_example.png", DPI)
